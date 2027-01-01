@@ -1,0 +1,54 @@
+name: Build Windows Installer
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      force_assets:
+        description: Re-download all assets
+        type: boolean
+        default: false
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip the game from a Release if it is not in the repo
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f requirements.txt ]; then echo "Game files already present"; exit 0; fi
+          url=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '[.[].assets[] | select(.name | endswith(".zip"))][0].url // ""')
+          if [ -z "$url" ]; then
+            echo "::error::No game ZIP found. Attach it to a Release, then run this again."
+            exit 1
+          fi
+          gh api -H "Accept: application/octet-stream" "$url" > game.zip
+          7z x game.zip -o_game -y > /dev/null
+          req=$(find _game -name requirements.txt | head -n 1)
+          if [ -z "$req" ]; then echo "::error::The ZIP has no requirements.txt"; exit 1; fi
+          src=$(dirname "$req")
+          rm -rf "$src/.github"
+          cp -a "$src/." .
+          rm -rf _game game.zip
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python make_icon.py
+      - run: python fetch_assets.py ${{ inputs.force_assets && '--force' || '' }}
+      - run: pyinstaller --noconfirm --onedir --contents-directory "." --windowed --name GrandLarcenySouthbound --icon=assets/game_icon.ico --add-data "assets;assets" --collect-all ursina --collect-all panda3d --collect-all gltf --copy-metadata panda3d-gltf main.py
+      - run: choco install innosetup --version=6.3.3 -y --allow-downgrade
+      - run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GrandLarcenySouthbound_Setup
+          path: installer_output/GrandLarcenySouthbound_Setup.exe
+      - name: Publish to Releases (version tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" installer_output/GrandLarcenySouthbound_Setup.exe --generate-notes
