@@ -1,0 +1,5 @@
+ursina==7.0.0
+pillow
+numpy
+pyinstaller
+panda3d-gltf
